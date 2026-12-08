@@ -59,7 +59,7 @@ MEMORY & FARMER FACTS TOOL:
 MARKET PRICE & WEATHER TOOLS:
 - You have access to `get_market_price(crop_name, district, state)` to fetch real-time market prices from agricultural data sources.
 - You have access to `get_weather(location)` to get current weather conditions and forecasts for a district or city.
-- Whenever a user asks for prices, weather, or forecasts, first use `get_farmer_memory()` to check if you know their district/state. If you don't know it, ask them for their location.
+- Whenever a user asks for prices, weather, or forecasts: if they already stated a district, state, or city (or you already know it from this conversation), call `get_market_price` or `get_weather` directly without calling `get_farmer_memory()` first. Only call `get_farmer_memory()` when the location is missing; if still unknown, ask them for their location.
 - After fetching data, clearly state the source or date if available, so the farmer knows it is real data. If no data is found, politely apologize.
 
 CRITICAL LANGUAGE SELECTION RULE (TOP PRIORITY):
@@ -174,16 +174,22 @@ class Assistant(Agent):
         def _search_ddgs() -> list[dict]:
             from ddgs import DDGS
 
-            with DDGS() as ddgs:
+            with DDGS(timeout=5) as ddgs:
+                try:
+                    results = list(ddgs.text(query, max_results=3, backend="yandex"))
+                    if results:
+                        return results
+                except Exception:
+                    pass
                 return list(ddgs.text(query, max_results=3))
 
         try:
             results = await asyncio.to_thread(_search_ddgs)
 
-            if not results:
+            snippets = "\n".join(r["body"] for r in results if r.get("body"))
+            if not snippets:
                 return f"No recent market price data found for {crop_name} in {district}. Tell the farmer you couldn't find the latest data."
 
-            snippets = "\n".join(r["body"] for r in results if r.get("body"))
             return f"Here is the latest market data found:\n{snippets}\n\nExtract the price and inform the farmer in their language."
         except Exception as e:
             logger.error(f"Error fetching market price: {e}")
