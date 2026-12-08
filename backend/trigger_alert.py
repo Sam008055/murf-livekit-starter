@@ -5,8 +5,9 @@ from dotenv import load_dotenv
 from livekit import api
 from livekit.protocol import sip
 
-# Load environment variables from .env
-load_dotenv()
+# Load environment variables from .env.local / .env
+load_dotenv(".env.local", override=True)
+load_dotenv(".env", override=True)
 
 # The city to check weather for
 CITY = "Karnal"

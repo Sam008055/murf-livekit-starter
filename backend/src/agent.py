@@ -130,7 +130,7 @@ class Assistant(Agent):
     async def search_agricultural_knowledge(self, query: str) -> str:
         """Search agricultural knowledge base for scientific farming guidelines."""
         logger.info(f"RAG tool search requested: '{query}'")
-        result = rag.search_knowledge_base(query)
+        result = await asyncio.to_thread(rag.search_knowledge_base, query)
         logger.info(f"RAG result snippet length: {len(result)}")
         return result
 
@@ -168,17 +168,22 @@ class Assistant(Agent):
         if state:
             query += f" {state}"
         query += " mandi today"
-        
+
         logger.info(f"Market price search requested: '{query}'")
-        try:
+
+        def _search_ddgs() -> list[dict]:
             from ddgs import DDGS
+
             with DDGS() as ddgs:
-                results = [r for r in ddgs.text(query, max_results=3)]
-                
+                return list(ddgs.text(query, max_results=3))
+
+        try:
+            results = await asyncio.to_thread(_search_ddgs)
+
             if not results:
                 return f"No recent market price data found for {crop_name} in {district}. Tell the farmer you couldn't find the latest data."
-                
-            snippets = "\n".join([r['body'] for r in results])
+
+            snippets = "\n".join(r["body"] for r in results if r.get("body"))
             return f"Here is the latest market data found:\n{snippets}\n\nExtract the price and inform the farmer in their language."
         except Exception as e:
             logger.error(f"Error fetching market price: {e}")
@@ -192,7 +197,7 @@ class Assistant(Agent):
         logger.info(f"Weather requested for: '{location}'")
         try:
             url = f"https://wttr.in/{urllib.parse.quote(location)}?format=j1"
-            response = requests.get(url, timeout=10)
+            response = await asyncio.to_thread(requests.get, url, timeout=10)
             if response.status_code != 200:
                 return "Failed to fetch weather data. Please politely apologize to the farmer."
             
