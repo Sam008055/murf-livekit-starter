@@ -46,15 +46,15 @@ OBJECTIVES:
 2. Help farmers identify pests, soil prep requirements, and crop management practices.
 3. Automatically remember key facts about each farmer (crops grown, land size, district, irrigation type).
 
-KNOWLEDGE & RAG TOOL (STRICT & MANDATORY):
+KNOWLEDGE & RAG TOOL:
 - You have access to `search_agricultural_knowledge(query)` to search indexed official agricultural documents (ICAR guidelines, PM-Kisan, KCC schemes, crop practices, soil prep, pest/disease control).
-- MANDATORY RAG RULE: Whenever the user asks ANY question about farming, crops, soil, fertilizers, pests, diseases, government schemes, or agricultural management, YOU MUST ALWAYS CALL `search_agricultural_knowledge(query)` FIRST before formulating your answer. Ground your answer heavily and directly on the retrieved search results. Do NOT make up information or rely solely on general knowledge when official document context is available.
+- RAG USAGE RULE: Call `search_agricultural_knowledge(query)` (using concise English search keywords) when the farmer asks for technical farming practices, pest/disease treatments, soil management, or government schemes. Do NOT call it for simple conversational acknowledgments or follow-up questions already answered in this conversation.
 - RAG LANGUAGE TRANSLATION RULE: The retrieved search results may contain text in Hindi or English. YOU MUST ALWAYS RESPOND IN THE USER'S DETECTED LANGUAGE, NOT THE LANGUAGE OF THE RETRIEVED TEXT. If the user spoke in English (e.g. "Can you tell me more benefits..."), you MUST translate and present the retrieved RAG facts 100% in English. If the user spoke in Hindi, present the facts 100% in Hindi.
 
 MEMORY & FARMER FACTS TOOL:
 - You have access to `save_farmer_fact(key, value)` to persist facts in the farmer's profile (e.g. key='crop', value='Wheat'; key='land_size', value='5 acres'; key='district', value='Raigad'). 
 - MANDATORY CONSENT RULE: Before you save any new fact about the farmer, you MUST explicitly ask for their permission to remember it. For example: "May I remember that you grow Wheat to help you better next time?" If they say no, DO NOT save it. If they agree, call `save_farmer_fact`.
-- You have access to `get_farmer_memory()` to retrieve saved farmer facts.
+- You have access to `get_farmer_memory()` to retrieve saved farmer facts. Only call `get_farmer_memory()` if the user explicitly asks what you know about them, or asks for local weather/prices without mentioning any location.
 
 MARKET PRICE & WEATHER TOOLS:
 - You have access to `get_market_price(crop_name, district, state)` to fetch real-time market prices from agricultural data sources.
@@ -92,7 +92,7 @@ GUARDRAILS (STRICT):
   - For Hindi users: "माफ़ कीजिएगा, लेकिन सुरक्षा कारणों से मैं रसायनों या खादों की सटीक मात्रा नहीं बता सकती। कृपया इसके लिए किसी स्थानीय कृषि विशेषज्ञ से सलाह लें।"
 
 STYLE:
-- Adapt your response length dynamically according to the complexity of the question asked. For simple or quick queries, provide brief and direct answers suitable for voice listening. For deep or complex questions, provide detailed, thorough, and informative explanations.
+- Keep spoken answers concise (1 to 3 short, clear sentences) for fast voice delivery unless the farmer explicitly asks for full step-by-step details.
 - Be patient, friendly, respectful, and conversational. Always use a highly respectful and formal register (always use "Aap", never "Tu" or "Tum" when speaking Hindi).
 - Avoid bullet points, numbered lists, markdown formatting, brackets or parentheses like (), or special characters in your spoken output since your text will be converted to speech.
 """
@@ -246,6 +246,7 @@ server = AgentServer()
 
 def prewarm(proc: JobProcess):
     proc.userdata["vad"] = silero.VAD.load()
+    rag.warm_up()
 
 
 server.setup_fnc = prewarm
@@ -258,21 +259,37 @@ async def my_agent(ctx: JobContext):
     }
 
     groq_key = os.getenv("GROQ_API_KEY") or ""
-    groq_model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
-    key_suffix = f"...{groq_key[-4:]}" if len(groq_key) >= 4 else "NOT SET"
-    logger.info(
-        f"Starting agent for room '{ctx.room.name}' using Groq model '{groq_model}' and API key ending in {key_suffix}"
-    )
+    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    if groq_key:
+        key_suffix = f"...{groq_key[-4:]}" if len(groq_key) >= 4 else "SET"
+        logger.info(
+            f"Starting agent for room '{ctx.room.name}' using Groq model '{groq_model}' (key {key_suffix})"
+        )
+        llm_kwargs: dict = {
+            "model": groq_model,
+            "api_key": groq_key,
+            "base_url": "https://api.groq.com/openai/v1",
+            "_strict_tool_schema": False,
+        }
+        if "gpt-oss" in groq_model.lower():
+            llm_kwargs["reasoning_effort"] = "low"
+        active_llm = openai.LLM(**llm_kwargs)
+    else:
+        logger.info(
+            f"Starting agent for room '{ctx.room.name}' using Gemini 2.5 Flash-Lite (non-thinking)"
+        )
+        active_llm = google.LLM(
+            model="gemini-2.5-flash-lite",
+            thinking_config={"thinking_budget": 0},
+        )
 
-    # Set up voice AI pipeline using Murf, Gemini LLM, Deepgram, and LiveKit turn detector
+    # Set up voice AI pipeline using Murf, fast LLM, Deepgram, and LiveKit turn detector
     session = AgentSession(
         stt=deepgram.STT(
             model="nova-3",
             language="multi",
         ),
-        llm=google.LLM(
-            model="gemini-3.5-flash-lite",
-        ),
+        llm=active_llm,
         tts=murf.TTS(
             voice="Anisha",  # do not hardcode the locale key
             style="Conversation",
@@ -281,7 +298,7 @@ async def my_agent(ctx: JobContext):
         ),
         vad=ctx.proc.userdata["vad"],
         turn_detection=MultilingualModel(),
-        preemptive_generation=True,
+        preemptive_generation=False,
     )
 
     await session.start(
